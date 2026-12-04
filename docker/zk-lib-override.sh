@@ -23,7 +23,7 @@ SRC="${2:?overrides dir required}"
 REQUIRED="netty-buffer netty-codec netty-common netty-handler netty-resolver
 netty-transport netty-transport-classes-epoll netty-transport-native-epoll
 netty-transport-native-unix-common jackson-annotations jackson-core
-jackson-databind jline logback-classic logback-core slf4j-api"
+jackson-databind jline logback-classic logback-core slf4j-api snappy-java"
 
 replaced_list=""
 

@@ -88,7 +88,8 @@ RUN apt-get -q update && \
     rm -rf /var/lib/apt/lists/*
 
 # Replace the vulnerable jars ZooKeeper 3.9.5 ships (netty 4.1.130, jackson
-# 2.15.2, jline 3.25.1, logback 1.3.15) with the CVE-fixed versions resolved
+# 2.15.2, jline 3.25.1, logback 1.3.15, snappy-java 1.1.10.5) with the CVE-fixed
+# versions resolved
 # above. The script fails the build if an expected jar is missing from the base
 # image, so a future ZK bump that reorganises lib/ cannot silently ship
 # vulnerable jars.

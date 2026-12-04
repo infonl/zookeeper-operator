@@ -52,6 +52,11 @@
          logback 1.5.x needs slf4j 2.0.x (ZK ships 2.0.13) and Java 11+
          (the image runs Java 25). Pulls a matching slf4j-api transitively. -->
     <logback.version>1.5.38</logback.version>
+
+    <!-- ZK 3.9.5 ships snappy-java 1.1.10.5: CVE-2026-108106, CVE-2026-93451
+         (fixed in 1.1.10.9). Same 1.1.10.x line, so the API ZooKeeper's
+         snapshot compression uses is unchanged. -->
+    <snappy.version>1.1.10.12</snappy.version>
   </properties>
 
   <dependencies>
@@ -92,6 +97,12 @@
       <groupId>ch.qos.logback</groupId>
       <artifactId>logback-classic</artifactId>
       <version>${logback.version}</version>
+    </dependency>
+
+    <dependency>
+      <groupId>org.xerial.snappy</groupId>
+      <artifactId>snappy-java</artifactId>
+      <version>${snappy.version}</version>
     </dependency>
   </dependencies>
 
