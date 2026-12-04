@@ -15,6 +15,36 @@ on:
 
 # jobs to run
 jobs:
+  # A release is normally cut from a commit that CI already tested on its
+  # push or pull_request run. Re-running the ~20 minute E2E matrix on the
+  # release event then only delays the publish. This job looks for a
+  # successful push/pull_request CI run on the released commit; when one
+  # exists, build-test-image and e2e are skipped and publish goes ahead on
+  # unit-tests alone. Any other outcome (no such run, run still in progress,
+  # API error) leaves `tested` unset and the full suite runs as before.
+  #
+  # Note: a pull_request run tests the PR head merged into master. That is the
+  # released tree only while the branch is up to date with master.
+  precheck:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    outputs:
+      tested: ${{ steps.check.outputs.tested }}
+    steps:
+    - name: Look for a green CI run on this commit
+      id: check
+      if: github.event_name == 'release'
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        count=$(gh api "repos/${{ github.repository }}/actions/workflows/ci.yaml/runs?head_sha=${{ github.sha }}&status=success&per_page=50" \
+          --jq '[.workflow_runs[] | select(.event == "push" or .event == "pull_request")] | length' || echo 0)
+        echo "successful push/pull_request CI runs on ${{ github.sha }}: ${count}"
+        if [ "${count}" -gt 0 ]; then
+          echo "tested=true" >> "$GITHUB_OUTPUT"
+        fi
+
   unit-tests:
     runs-on: ubuntu-latest
     steps:
@@ -40,10 +70,13 @@ jobs:
       uses: codecov/codecov-action@v7
 
   # Builds and pushes the E2E test image exactly once, so the e2e matrix
-  # below doesn't rebuild/push the same image once per shard.
+  # below doesn't rebuild/push the same image once per shard. Runs alongside
+  # unit-tests rather than after it: waiting saved runner minutes only when
+  # unit tests fail, and cost every green run ~80s before E2E could start.
   build-test-image:
     runs-on: ubuntu-latest
-    needs: unit-tests
+    needs: precheck
+    if: needs.precheck.outputs.tested != 'true'
     steps:
     - name: Check out code into the Go module directory
       uses: actions/checkout@v7
@@ -51,7 +84,7 @@ jobs:
       run: make test-e2e-build-image
 
   # One ZookeeperCluster E2E Describe block per job, each on its own fresh
-  # runner/minikube. Originally all 8 ran sequentially in a single job
+  # runner/minikube. Originally all of them ran sequentially in a single job
   # against one shared minikube - a spec left mid-teardown (a failure or
   # ReadyTimeout skips its own cleanup) starved the *next* spec's brand-new
   # multi-pod cluster of the same runner's already-tight 2 CPU/7GB capacity,
@@ -60,7 +93,7 @@ jobs:
   # Describe block its own single-tenant runner removes that cross-spec
   # contention entirely (each still needs its own AfterEach-vs-cleanup-race
   # care for the multiple specs *within* one Describe block - see
-  # test/e2e/suite_test.go), and runs all 8 in parallel instead of in
+  # test/e2e/suite_test.go), and runs all of them in parallel instead of in
   # series.
   e2e:
     # Pinned below ubuntu-latest (now 24.04) - confirmed live via the new
@@ -90,6 +123,7 @@ jobs:
           - "Ephemeral test controller"
           - "Image pull secret check"
           - "Operations with multiple cluster"
+          - "Upgrade and pod deletion across clusters"
           - "Delete pods in zk clusters"
           - "Perform rolling restart on zk cluster"
           - "Perform scale for cluster upgrade"
@@ -134,7 +168,8 @@ jobs:
         export KUBERNETES_CONFIG_FILE=$HOME/.kube/config;export CHANGE_MINIKUBE_NONE_USER=true; sudo minikube update-context
         echo "context is updated"
         #JSONPATH='{range .items[*]}{@.metadata.name}:{range @.status.conditions[*]}{@.type}={@.status};{end}{end}'; until kubectl get nodes -o jsonpath="$JSONPATH" 2>&1 | grep -q "Ready=True"; do sleep 1; done
-        sleep 60
+        sudo kubectl wait --for=condition=Ready node --all --timeout=180s
+        sudo kubectl -n kube-system rollout status deployment/coredns --timeout=180s
         sudo kubectl create clusterrolebinding add-on-cluster-admin --clusterrole=cluster-admin --serviceaccount=kube-system:default
         echo "created cluster role"
         sudo kubectl cluster-info
@@ -147,8 +182,15 @@ jobs:
   publish:
     name: Publish docker image
     runs-on: ubuntu-latest
-    needs: [unit-tests, e2e]
-    if: github.event_name == 'release' && github.event.action == 'created'
+    needs: [precheck, unit-tests, e2e]
+    # always(): e2e is skipped when precheck found this commit already tested,
+    # and a skipped dependency would otherwise skip this job too.
+    if: >-
+      always() &&
+      github.event_name == 'release' && github.event.action == 'created' &&
+      needs.unit-tests.result == 'success' &&
+      (needs.e2e.result == 'success' ||
+       (needs.e2e.result == 'skipped' && needs.precheck.outputs.tested == 'true'))
     # packages:write is what lets the GITHUB_TOKEN below push to ghcr.io -
     # no separate registry secret needed, this fork's own registry.
     permissions:
