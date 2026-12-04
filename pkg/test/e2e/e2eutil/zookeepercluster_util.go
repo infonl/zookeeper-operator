@@ -28,7 +28,7 @@ import (
 )
 
 var (
-	RetryInterval    = time.Second * 15
+	RetryInterval    = time.Second * 5
 	ReadyTimeout     = time.Minute * 15
 	UpgradeTimeout   = time.Minute * 25
 	TerminateTimeout = time.Minute * 15

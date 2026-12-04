@@ -18,26 +18,92 @@ import (
 	"time"
 )
 
-// Test create and recreate a Zookeeper cluster with the same name
+// Test create and recreate a Zookeeper cluster with the same name.
+//
+// This spec and "Upgrade and pod deletion across clusters" below used to be one
+// spec. It was the slowest E2E shard by a wide margin (~17 min against 7-13 for
+// the others), so it set the wall time of every CI run. Each half still runs
+// its operations while other clusters exist in the namespace.
 var _ = Describe("Operations with multiple cluster", func() {
-	Context("Perform create, update, delete and recreate operations on 3 clusters", func() {
+	Context("Perform create, scale, delete and recreate operations on 3 clusters", func() {
 		It("should create cluster several clusters", func() {
 
-			defaultCluster := zk_e2eutil.NewDefaultCluster(testNamespace)
+			// A default zookeeper cluster should have 3 replicas
+			podSize := 3
 
+			clusters := make([]*api.ZookeeperCluster, 0, 3)
+			for _, name := range []string{"zk1", "zk2", "zk3"} {
+				defaultCluster := zk_e2eutil.NewDefaultCluster(testNamespace)
+
+				defaultCluster.WithDefaults()
+				defaultCluster.Status.Init()
+				defaultCluster.ObjectMeta.Name = name
+				defaultCluster.Spec.Persistence.VolumeReclaimPolicy = "Delete"
+
+				zk, err := zk_e2eutil.CreateCluster(logger, k8sClient, defaultCluster)
+				Expect(err).NotTo(HaveOccurred())
+
+				Expect(zk_e2eutil.WaitForClusterToBecomeReady(logger, k8sClient, zk, podSize)).NotTo(HaveOccurred())
+				clusters = append(clusters, zk)
+			}
+
+			// This is to get the latest zk cluster object
+			zk1, err := zk_e2eutil.GetCluster(logger, k8sClient, clusters[0])
+			Expect(err).NotTo(HaveOccurred())
+
+			// scale up the replicas in first cluster
+			zk1.Spec.Replicas = 5
+			podSize = 5
+
+			Expect(zk_e2eutil.UpdateCluster(logger, k8sClient, zk1)).NotTo(HaveOccurred())
+
+			Expect(zk_e2eutil.WaitForClusterToBecomeReady(logger, k8sClient, zk1, podSize)).NotTo(HaveOccurred())
+
+			zk1, err = zk_e2eutil.GetCluster(logger, k8sClient, zk1)
+			Expect(err).NotTo(HaveOccurred())
+
+			//scale down the replicas back to 3
+			zk1.Spec.Replicas = 3
+			podSize = 3
+
+			Expect(zk_e2eutil.UpdateCluster(logger, k8sClient, zk1)).NotTo(HaveOccurred())
+
+			Expect(zk_e2eutil.WaitForClusterToBecomeReady(logger, k8sClient, zk1, podSize)).NotTo(HaveOccurred())
+
+			for _, zk := range clusters {
+				Expect(zk_e2eutil.DeleteCluster(logger, k8sClient, zk)).NotTo(HaveOccurred())
+
+				Expect(zk_e2eutil.WaitForClusterToTerminate(logger, k8sClient, zk)).NotTo(HaveOccurred())
+			}
+
+			//Recreating cluster with same name
+			defaultCluster := zk_e2eutil.NewDefaultCluster(testNamespace)
 			defaultCluster.WithDefaults()
 			defaultCluster.Status.Init()
 			defaultCluster.ObjectMeta.Name = "zk1"
 			defaultCluster.Spec.Persistence.VolumeReclaimPolicy = "Delete"
 
-			zk1, err := zk_e2eutil.CreateCluster(logger, k8sClient, defaultCluster)
+			zk1, err = zk_e2eutil.CreateCluster(logger, k8sClient, defaultCluster)
 			Expect(err).NotTo(HaveOccurred())
+
+			Expect(zk_e2eutil.WaitForClusterToBecomeReady(logger, k8sClient, zk1, podSize)).NotTo(HaveOccurred())
+
+			Expect(zk_e2eutil.DeleteCluster(logger, k8sClient, zk1)).NotTo(HaveOccurred())
+			Expect(zk_e2eutil.WaitForClusterToTerminate(logger, k8sClient, zk1)).NotTo(HaveOccurred())
+		})
+	})
+})
+
+// Test an image upgrade on one cluster and deletion of all pods on another,
+// with both clusters in the same namespace.
+var _ = Describe("Upgrade and pod deletion across clusters", func() {
+	Context("Upgrade one cluster and delete the pods of another", func() {
+		It("should upgrade one cluster and recover the other", func() {
 
 			// A default zookeeper cluster should have 3 replicas
 			podSize := 3
-			Expect(zk_e2eutil.WaitForClusterToBecomeReady(logger, k8sClient, zk1, podSize)).NotTo(HaveOccurred())
 
-			defaultCluster = zk_e2eutil.NewDefaultCluster(testNamespace)
+			defaultCluster := zk_e2eutil.NewDefaultCluster(testNamespace)
 
 			defaultCluster.WithDefaults()
 			defaultCluster.Status.Init()
@@ -75,28 +141,6 @@ var _ = Describe("Operations with multiple cluster", func() {
 
 			Expect(zk_e2eutil.WaitForClusterToBecomeReady(logger, k8sClient, zk3, podSize)).NotTo(HaveOccurred())
 
-			// This is to get the latest zk cluster object
-			zk1, err = zk_e2eutil.GetCluster(logger, k8sClient, zk1)
-
-			// scale up the replicas in first cluster
-			zk1.Spec.Replicas = 5
-			podSize = 5
-
-			Expect(zk_e2eutil.UpdateCluster(logger, k8sClient, zk1)).NotTo(HaveOccurred())
-
-			Expect(zk_e2eutil.WaitForClusterToBecomeReady(logger, k8sClient, zk1, podSize)).NotTo(HaveOccurred())
-
-			zk1, err = zk_e2eutil.GetCluster(logger, k8sClient, zk1)
-			Expect(err).NotTo(HaveOccurred())
-
-			//scale down the replicas back to 3
-			zk1.Spec.Replicas = 3
-			podSize = 3
-
-			Expect(zk_e2eutil.UpdateCluster(logger, k8sClient, zk1)).NotTo(HaveOccurred())
-
-			Expect(zk_e2eutil.WaitForClusterToBecomeReady(logger, k8sClient, zk1, podSize)).NotTo(HaveOccurred())
-
 			// This is to get the latest Zookeeper cluster object
 			zk2, err = zk_e2eutil.GetCluster(logger, k8sClient, zk2)
 			Expect(err).NotTo(HaveOccurred())
@@ -119,6 +163,7 @@ var _ = Describe("Operations with multiple cluster", func() {
 
 			// This is to get the latest zk cluster object
 			zk3, err = zk_e2eutil.GetCluster(logger, k8sClient, zk3)
+			Expect(err).NotTo(HaveOccurred())
 
 			//Delete all pods in the 3rd Cluster
 			podDeleteCount := 3
@@ -127,10 +172,6 @@ var _ = Describe("Operations with multiple cluster", func() {
 			time.Sleep(60 * time.Second)
 			Expect(zk_e2eutil.WaitForClusterToBecomeReady(logger, k8sClient, zk3, podSize)).NotTo(HaveOccurred())
 
-			Expect(zk_e2eutil.DeleteCluster(logger, k8sClient, zk1)).NotTo(HaveOccurred())
-
-			Expect(zk_e2eutil.WaitForClusterToTerminate(logger, k8sClient, zk1)).NotTo(HaveOccurred())
-
 			Expect(zk_e2eutil.DeleteCluster(logger, k8sClient, zk2)).NotTo(HaveOccurred())
 
 			Expect(zk_e2eutil.WaitForClusterToTerminate(logger, k8sClient, zk2)).NotTo(HaveOccurred())
@@ -138,21 +179,6 @@ var _ = Describe("Operations with multiple cluster", func() {
 			Expect(zk_e2eutil.DeleteCluster(logger, k8sClient, zk3)).NotTo(HaveOccurred())
 
 			Expect(zk_e2eutil.WaitForClusterToTerminate(logger, k8sClient, zk3)).NotTo(HaveOccurred())
-
-			//Recreating cluster with same name
-			defaultCluster = zk_e2eutil.NewDefaultCluster(testNamespace)
-			defaultCluster.WithDefaults()
-			defaultCluster.Status.Init()
-			defaultCluster.ObjectMeta.Name = "zk1"
-			defaultCluster.Spec.Persistence.VolumeReclaimPolicy = "Delete"
-
-			zk1, err = zk_e2eutil.CreateCluster(logger, k8sClient, defaultCluster)
-			Expect(err).NotTo(HaveOccurred())
-
-			Expect(zk_e2eutil.WaitForClusterToBecomeReady(logger, k8sClient, zk1, podSize)).NotTo(HaveOccurred())
-
-			Expect(zk_e2eutil.DeleteCluster(logger, k8sClient, zk1)).NotTo(HaveOccurred())
-			Expect(zk_e2eutil.WaitForClusterToTerminate(logger, k8sClient, zk1)).NotTo(HaveOccurred())
 		})
 	})
 })
