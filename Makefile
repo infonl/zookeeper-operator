@@ -199,7 +199,7 @@ test-e2e: test-e2e-remote
 # this is what `make test-e2e` / `make test-e2e-remote` still do locally, and
 # what a single "run everything on one runner" CI job would set. CI instead
 # runs one matrix job per Describe block, each with its own FOCUS, its own
-# fresh minikube, and its own single-tenant ZookeeperCluster capacity - see
+# fresh cluster, and its own single-tenant ZookeeperCluster capacity - see
 # test-e2e-build-image below for why that split exists.
 FOCUS ?=
 
