@@ -149,5 +149,5 @@ func checkMetricsEndpoint(z *api.ZookeeperCluster) {
 		return err
 	}, "30s", "2s").Should(Succeed(), "Prometheus metrics scrape failed: %s", output)
 	Expect(output).To(ContainSubstring("# HELP"))
-	Expect(output).To(ContainSubstring("zookeeper_"))
+	Expect(output).To(ContainSubstring("# HELP outstanding_requests outstanding_requests"))
 }
