@@ -20,7 +20,7 @@ needs `--version X.Y.Z-rc.N` or `--devel`.
 Security and maintenance release. No change to the `ZookeeperCluster` CRD,
 the API or the chart values schema. Only default versions change.
 
-Release candidates: `0.2.17-rc.1`.
+Release candidates: `0.2.17-rc.1`, `0.2.17-rc.2`.
 
 ### Security
 
@@ -31,8 +31,14 @@ Release candidates: `0.2.17-rc.1`.
 - **golang.org/x/net v0.65.0** (was v0.61.0). Fixes CVE-2026-78661
   (`x/net/html`), GO-2026-7052 and GO-2026-7051. The other `golang.org/x/*`
   modules move to their current releases.
-- ZooKeeper image: **snappy-java 1.1.10.12** replaces the 1.1.10.5 jar that
-  ZooKeeper 3.9.5 ships. Fixes CVE-2026-108106 and CVE-2026-93451.
+- ZooKeeper **3.9.7** (was 3.9.5). Includes the Netty 4.1.138 and Jackson
+  2.22.3 security updates, CVE-2026-89044, CVE-2026-91776 and
+  CVE-2026-91777 fixes, and removal of the default TLS cipher overrides.
+- ZooKeeper image Java overrides move to **Netty 4.1.142.Final**,
+  **Jackson 2.22.4** and **JLine 3.30.17** for current security fixes,
+  including CVE-2026-77422. Logback 1.5.38 remains current.
+- ZooKeeper image: **snappy-java 1.1.10.13** replaces the 1.1.10.5 jar that
+  ZooKeeper 3.9.7 ships. Fixes CVE-2026-108106 and CVE-2026-93451.
 - ZooKeeper image rebuilt on current Ubuntu 24.04 packages. Fixes glibc
   CVE-2026-136270 and shadow (`login`, `passwd`) CVE-2026-150246.
 - Helm hook image **`alpine/kubectl` 1.38.0** (was 1.34.2) in both charts.
@@ -41,6 +47,9 @@ Release candidates: `0.2.17-rc.1`.
 
 ### Changed
 
+- ZooKeeper 3.9.7 adds the configurable `zookeeper.multiRead.maxOps` and
+  `zookeeper.multiRead.maxResponseBytes` limits. Their upstream defaults are
+  1000 operations and 64 MB respectively.
 - `DefaultZkContainerVersion`, the default ZooKeeper image tag the operator
   uses when `spec.image.tag` is not set, follows the release version.
 - The operator's build stage uses `golang:1.26.12-alpine3.24`. No golang
@@ -56,6 +65,9 @@ Release candidates: `0.2.17-rc.1`.
 
 ### Upgrade notes
 
+- ZooKeeper 3.9.7 removes the default TLS cipher overrides and adds the
+  multiRead limits described above. Review custom TLS cipher configuration and
+  any multiRead workload before upgrading.
 - The hook jobs now run kubectl 1.38. kubectl officially supports an API
   server one minor version older or newer, so 1.37 to 1.39. The hook scripts
   use only `kubectl get` and `kubectl api-resources`. On an older

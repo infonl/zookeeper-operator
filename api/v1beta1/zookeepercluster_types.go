@@ -22,14 +22,14 @@ import (
 const (
 	// DefaultZkContainerRepository is the default docker repo for the zookeeper
 	// container. This fork's own ghcr.io/infonl image (CVE-remediated,
-	// rebased onto the official zookeeper:3.9.5-jre-17 - see docker/Dockerfile)
+	// rebased onto the official zookeeper:3.9.7-jre-17 - see docker/Dockerfile)
 	// - not upstream pravega/zookeeper, which this fork has no credentials to
 	// publish to and which still carries the CVEs this fork exists to fix.
 	DefaultZkContainerRepository = "ghcr.io/infonl/zookeeper"
 
 	// DefaultZkContainerVersion is the default tag used for for the zookeeper
 	// container
-	DefaultZkContainerVersion = "0.2.17-rc.1"
+	DefaultZkContainerVersion = "0.2.17-rc.2"
 
 	// DefaultZkContainerPolicy is the default container pull policy used
 	DefaultZkContainerPolicy = "Always"
