@@ -7,7 +7,7 @@ image:
   # pravega/zookeeper - this fork has no credentials to publish there, and
   # it still carries the CVEs this fork exists to fix.
   repository: ghcr.io/infonl/zookeeper
-  tag: 0.2.17-rc.2
+  tag: 0.2.17-rc.3
   pullPolicy: IfNotPresent
 
 triggerRollingRestart: false
@@ -61,6 +61,7 @@ pod:
   # imagePullSecrets: []
 
 adminServerService: {}
+  # Used only when config.additionalConfig sets admin.enableServer: "true".
   # annotations: {}
   # external: false   # keep false: the AdminServer runs on Jetty 9.4.x, which
   #                   # carries un-patchable CVEs (see SECURITY.md). Do not put
@@ -76,8 +77,11 @@ networkPolicy:
   #  - namespaceSelector:
   #      matchLabels:
   #        kubernetes.io/metadata.name: zookeeper-operator
-  # Sources allowed to reach AdminServer (8080) and metrics (7000).
-  # Defaults to "same namespace only" when empty.
+  # Sources allowed to reach Prometheus metrics (7000), plus AdminServer
+  # (8080) only when config.additionalConfig sets admin.enableServer: "true".
+  # Empty = same namespace only.
+  # Cross-namespace Prometheus must be allowed explicitly here or by another
+  # additive policy; verify the actual scrape after enabling this policy.
   adminAndMetricsFrom: []
   #  - namespaceSelector:
   #      matchLabels:
@@ -108,6 +112,11 @@ config:
   # autoPurgePurgeInterval: 1
   # quorumListenOnAllIPs: false
   # additionalConfig: {}
+  # AdminServer is disabled by default. For its HTTP commands or snapshot/
+  # restore only, opt in through the existing CR configuration channel:
+  # additionalConfig:
+  #   admin.enableServer: "true"
+  # Prometheus metrics on :7000 remain enabled either way.
 
 ## configure the storage type
 ## accepted values : persistence/ephemeral
@@ -130,16 +139,50 @@ ephemeral:
     sizeLimit: 20Gi
 
 hooks:
+  # Create the post-install/post-upgrade validation Job and its RBAC/resources.
+  postInstallUpgrade: true
+  # Polling replaces the old unconditional 30-second sleep.
+  timeoutSeconds: 300
+  pollIntervalSeconds: 5
+  # Per-request kubectl deadline; /usr/bin/timeout bounds each script attempt.
+  requestTimeoutSeconds: 10
+  backoffLimit: 10
+  # Initial short-lived kubectl baseline; benchmark on the target cluster
+  # before using these numbers as a final hosting-standards baseline.
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi
+  # fsGroup makes the /tmp emptyDir writable by the non-root hook user.
+  podSecurityContext:
+    fsGroup: 65534
+    seccompProfile:
+      type: RuntimeDefault
   image:
     # alpine/kubectl: maintained, versioned, Alpine-based (the hook scripts are
     # /bin/sh). NOT registry.k8s.io/kubectl - that image is distroless with no
     # shell, which breaks the shell-based validation hooks.
     repository: alpine/kubectl
     tag: "1.38.0"
-    securityContext: {}
-    #  runAsUser: 1001
-    #  runAsGroup: 1001
-  backoffLimit: 10
+    # Keep this existing values path: the Job template consumes it directly.
+    # alpine/kubectl has no USER directive; nobody (65534) is present in the
+    # image. HOME=/tmp and the writable /tmp emptyDir permit kubectl's cache
+    # while the root filesystem remains read-only. The API token must stay
+    # mounted because the validation script requires the Kubernetes API.
+    securityContext:
+      runAsNonRoot: true
+      runAsUser: 65534
+      runAsGroup: 65534
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities:
+        drop:
+          - ALL
+      seccompProfile:
+        type: RuntimeDefault
   pod:
     annotations: {}
 

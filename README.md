@@ -322,21 +322,40 @@ $ kubectl delete -f config/rbac/all_ns_rbac.yaml
 ```
 
 ### The AdminServer
-The AdminServer is an embedded Jetty server that provides an HTTP interface to the four letter word commands. This port is made accessible to the outside world via the AdminServer service.
-By default, the server is started on port 8080, but this configuration can be modified by providing the desired port number within the values.yaml file of the zookeeper cluster charts
+The AdminServer is an embedded Jetty server that provides an HTTP interface to ZooKeeper commands. It is **disabled by default** to reduce exposure of the unpatched Jetty 9.4.x endpoint. The operator generates `admin.enableServer=false` when no explicit opt-in is present.
+
+Opt in only when its HTTP commands or snapshot/restore procedures are required, using the existing CR configuration channel (also usable through ZAC/Solr Operator without a new CRD field):
+
+```yaml
+spec:
+  config:
+    additionalConfig:
+      admin.enableServer: "true"
 ```
+
+The equivalent Helm values are:
+
+```yaml
+config:
+  additionalConfig:
+    admin.enableServer: "true"
+```
+
+Opt-in creates the dedicated AdminServer Service and adds the AdminServer port to the headless Service. Disabling it removes both, including stale Services during upgrade. A custom port can still be set in the ZooKeeper chart:
+
+```yaml
 ports:
-   - containerPort: 8118
-     name: admin-server
+  - containerPort: 8118
+    name: admin-server
 ```
-This would bring up the AdminServer service on port 8118 as shown below
-```
-$ kubectl get svc
-NAME                                TYPE           CLUSTER-IP       EXTERNAL-IP    PORT(S)
-zookeeper-admin-server              LoadBalancer   10.100.200.104   10.243.39.62   8118:30477/TCP
-```
-The commands are issued by going to the URL `/commands/<command name>`, e.g. `http://10.243.39.62:8118/commands/stat`
-The list of available commands are
+
+The custom port stays in the CR while AdminServer is disabled and is reused on a later opt-in; generated pod and Service ports are hidden only while it is disabled.
+
+Commands are issued at `/commands/<command name>`, for example `http://<admin-service>:8118/commands/stat`. Do not expose this endpoint through a LoadBalancer or Ingress.
+
+**Prometheus metrics are independent of AdminServer.** The Prometheus provider remains enabled on port 7000 and the headless Service keeps its `tcp-metrics` port whether AdminServer is disabled or opted in. Restrict metrics to the actual monitoring scrapers and verify the scrape after upgrades.
+
+The list of available commands when explicitly enabled:
 ```
 /commands/configuration
 /commands/connection_stat_reset

@@ -67,11 +67,13 @@ ENV ZOO_CONF_DIR=/conf \
     ZOO_AUTOPURGE_SNAPRETAINCOUNT=3 \
     ZOO_MAX_CLIENT_CNXNS=60 \
     ZOO_STANDALONE_ENABLED=true \
-    ZOO_ADMINSERVER_ENABLED=true \
+    ZOO_ADMINSERVER_ENABLED=false \
     ZOOCFGDIR=/conf \
     PATH="$PATH:/apache-zookeeper-3.9.7-bin/bin"
 WORKDIR /apache-zookeeper-3.9.7-bin
-EXPOSE 2181 2888 3888 8080
+# AdminServer (:8080) is opt-in via ZOO_ADMINSERVER_ENABLED=true or zoo.cfg.
+# Prometheus metrics (:7000) remain enabled independently of AdminServer.
+EXPOSE 2181 2888 3888 7000
 VOLUME ["/data", "/datalog", "/logs"]
 ENTRYPOINT ["/docker-entrypoint.sh"]
 CMD ["zkServer.sh", "start-foreground"]

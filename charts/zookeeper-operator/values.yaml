@@ -14,7 +14,7 @@ image:
   # credentials to publish there anyway. See docker/Dockerfile and this
   # branch's PR description for what CVE remediation this image carries.
   repository: ghcr.io/infonl/zookeeper-operator
-  tag: 0.2.17-rc.2
+  tag: 0.2.17-rc.3
   pullPolicy: IfNotPresent
 
 # Pod-level securityContext for the operator Deployment. Non-empty by
@@ -88,6 +88,14 @@ hooks:
     imagePullSecrets: []
 
   backoffLimit: 10
+  # Create the post-install/post-upgrade API validation Job and its resources.
+  # The pre-delete guard is controlled independently by hooks.delete below.
+  postInstallUpgrade: true
+  # Polling replaces the old unconditional 30-second sleep.
+  timeoutSeconds: 300
+  pollIntervalSeconds: 5
+  # Per-request kubectl deadline; /usr/bin/timeout bounds each script attempt.
+  requestTimeoutSeconds: 10
   image:
     # alpine/kubectl: maintained, versioned, Alpine-based (the hook scripts are
     # /bin/sh). NOT registry.k8s.io/kubectl - that image is distroless with no
@@ -98,9 +106,35 @@ hooks:
   ## the operator cannot be deleted till the zookeeper cluster
   ## custom resources have been cleaned up
   delete: true
-  securityContext: {}
-  #  runAsUser: 1001
-  #  runAsGroup: 1001
+  # Initial short-lived kubectl baseline; benchmark on the target cluster
+  # before using these numbers as a final hosting-standards baseline.
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi
+  # fsGroup makes the /tmp emptyDir writable by the non-root hook user.
+  podSecurityContext:
+    fsGroup: 65534
+    seccompProfile:
+      type: RuntimeDefault
+  # alpine/kubectl has no USER directive; nobody (65534) is present in the
+  # image. HOME=/tmp and the Job's writable /tmp emptyDir permit kubectl's
+  # discovery cache while the root filesystem remains read-only. ServiceAccount
+  # tokens must stay mounted because these Jobs require the Kubernetes API.
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65534
+    runAsGroup: 65534
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop:
+        - ALL
+    seccompProfile:
+      type: RuntimeDefault
 
 
 ## Additional Sidecars Configuration.
@@ -121,5 +155,11 @@ additionalVolumes: {}
 disableFinalizer: false
 
 ## In order to enable gathering metrics by Prometheus etc... bind to 0.0.0.0
+## Metrics remain independent from the health endpoints below.
 metricsBindAddress: 127.0.0.1
 metricsPort: "6000"
+
+# Health endpoints listen on all pod interfaces so kubelet can probe the pod
+# IP. Do not set this to loopback; it is separate from metricsBindAddress.
+healthProbeBindAddress: 0.0.0.0
+healthProbePort: "8081"

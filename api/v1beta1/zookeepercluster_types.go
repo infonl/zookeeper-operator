@@ -29,7 +29,7 @@ const (
 
 	// DefaultZkContainerVersion is the default tag used for for the zookeeper
 	// container
-	DefaultZkContainerVersion = "0.2.17-rc.2"
+	DefaultZkContainerVersion = "0.2.17-rc.3"
 
 	// DefaultZkContainerPolicy is the default container pull policy used
 	DefaultZkContainerPolicy = "Always"
@@ -174,6 +174,14 @@ type Probes struct {
 	LivenessProbe *Probe `json:"livenessProbe,omitempty"`
 }
 
+// IsAdminServerEnabled reports the explicit AdminServer opt-in from the
+// existing additionalConfig channel. Keeping the opt-in here allows callers
+// such as ZAC/Solr Operator to enable it without a new CRD field. Any value
+// other than "true" after trimming whitespace fails closed to disabled.
+func (s *ZookeeperClusterSpec) IsAdminServerEnabled() bool {
+	return strings.TrimSpace(s.Conf.AdditionalConfig["admin.enableServer"]) == "true"
+}
+
 func (s *ZookeeperClusterSpec) withDefaults(z *ZookeeperCluster) (changed bool) {
 	changed = s.Image.withDefaults()
 	if s.Conf.withDefaults() {
@@ -209,10 +217,12 @@ func (s *ZookeeperClusterSpec) withDefaults(z *ZookeeperCluster) (changed bool) 
 				Name:          "metrics",
 				ContainerPort: 7000,
 			},
-			{
+		}
+		if s.IsAdminServerEnabled() {
+			s.Ports = append(s.Ports, v1.ContainerPort{
 				Name:          "admin-server",
 				ContainerPort: 8080,
-			},
+			})
 		}
 		changed = true
 	} else {
@@ -252,7 +262,7 @@ func (s *ZookeeperClusterSpec) withDefaults(z *ZookeeperCluster) (changed bool) 
 			s.Ports = append(s.Ports, ports)
 			changed = true
 		}
-		if !foundAdmin {
+		if s.IsAdminServerEnabled() && !foundAdmin {
 			ports := v1.ContainerPort{Name: "admin-server", ContainerPort: 8080}
 			s.Ports = append(s.Ports, ports)
 			changed = true

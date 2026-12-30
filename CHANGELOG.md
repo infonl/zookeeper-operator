@@ -17,10 +17,12 @@ needs `--version X.Y.Z-rc.N` or `--devel`.
 
 ## [Unreleased] - 0.2.17
 
-Security and maintenance release. No change to the `ZookeeperCluster` CRD,
-the API or the chart values schema. Only default versions change.
+Security and maintenance release, including AdminServer and hook hardening,
+operator health probes, and safer upgrade validation. No new
+`ZookeeperCluster` CRD field is required; several chart values are added for
+health and hook controls.
 
-Release candidates: `0.2.17-rc.1`, `0.2.17-rc.2`.
+Release candidates: `0.2.17-rc.1`, `0.2.17-rc.2`, `0.2.17-rc.3`.
 
 ### Security
 
@@ -44,6 +46,18 @@ Release candidates: `0.2.17-rc.1`, `0.2.17-rc.2`.
 - Helm hook image **`alpine/kubectl` 1.38.0** (was 1.34.2) in both charts.
   1.34.2 had more than 90 fixable HIGH/CRITICAL findings (Alpine 3.22
   packages and the Go 1.24 standard library in kubectl). 1.38.0 has 5 left.
+- ZooKeeper's Jetty-backed **AdminServer is disabled by default**. Existing
+  `spec.config.additionalConfig` with `admin.enableServer: "true"` is the
+  opt-in, so ZAC/Solr Operator does not need a new CRD field. Dedicated and
+  headless `:8080` resources are created only after opt-in; stale owned
+  Services are removed when disabled. Custom AdminServer ports are preserved
+  across disable/re-enable cycles.
+- Prometheus remains independent on `:7000` and the headless Service's
+  `tcp-metrics` port. AdminServer disablement reduces exposure but does not
+  remove the Jetty findings from the separate metrics server.
+- All three hook Jobs default to non-root UID/GID 65534, no privilege
+  escalation, drop-ALL, RuntimeDefault seccomp and a read-only root filesystem.
+  An `fsGroup`-writable `/tmp` emptyDir provides kubectl's cache/home.
 
 ### Changed
 
@@ -52,6 +66,18 @@ Release candidates: `0.2.17-rc.1`, `0.2.17-rc.2`.
   1000 operations and 64 MB respectively.
 - `DefaultZkContainerVersion`, the default ZooKeeper image tag the operator
   uses when `spec.image.tag` is not set, follows the release version.
+- The operator exposes `/healthz` and `/readyz` on pod-IP `:8081`, with
+  startup, liveness and readiness probes. Readiness checks the actual
+  ZookeeperCluster, StatefulSet, Service and Pod informers rather than only
+  process health. Metrics keep their independent bind address and port.
+- Both charts add `hooks.postInstallUpgrade`, polling/request timeouts,
+  `hooks.resources` and pod/container security values. Polling replaces the
+  fixed 30-second sleep; positive values are validated and each attempt has a
+  wall-clock deadline without consuming the backoff retries' budgets.
+  `hooks.delete` remains the independent pre-delete switch.
+- The operator chart adds `healthProbeBindAddress` and `healthProbePort`.
+  Hook ServiceAccount tokens remain mounted because the scripts require the
+  Kubernetes API.
 - The operator's build stage uses `golang:1.26.12-alpine3.24`. No golang
   1.26.12 image is published for Alpine 3.23. The final operator image is
   still `distroless/static-debian12:nonroot`.
@@ -68,11 +94,23 @@ Release candidates: `0.2.17-rc.1`, `0.2.17-rc.2`.
 - ZooKeeper 3.9.7 removes the default TLS cipher overrides and adds the
   multiRead limits described above. Review custom TLS cipher configuration and
   any multiRead workload before upgrading.
+- **Existing AdminServer users must opt in before upgrading.** Set
+  `spec.config.additionalConfig["admin.enableServer"] = "true"` (or the equivalent
+  Helm `config.additionalConfig`) on every cluster that needs the old default-on
+  behavior. Without that key, RC3 disables AdminServer, removes its generated
+  pod/Service ports and deletes the operator-owned dedicated Service. Custom
+  ports remain in the CR for a later opt-in. Verify Prometheus on `:7000` and
+  the headless `tcp-metrics` port after the rolling restart.
+- The operator now listens for health probes on pod-IP `:8081`. Keep that port
+  reachable from the kubelet/node path in any NetworkPolicy. This is separate
+  from the metrics bind address, which remains loopback-only by default.
 - The hook jobs now run kubectl 1.38. kubectl officially supports an API
   server one minor version older or newer, so 1.37 to 1.39. The hook scripts
-  use only `kubectl get` and `kubectl api-resources`. On an older
+  use `kubectl get` with per-request and per-attempt deadlines. On an older
   cluster, test the chart install and uninstall first, or set
-  `hooks.image.tag` to a kubectl version that matches the cluster.
+  `hooks.image.tag` to a kubectl version that matches the cluster. Set
+  `hooks.postInstallUpgrade=false` only when the post-install/upgrade validation
+  is intentionally not wanted; `hooks.delete` controls pre-delete separately.
 - The ZooKeeper image changes, so the operator restarts each ZooKeeper pod
   in turn. With a single replica, Solr can lose its ZooKeeper session during
   the restart. Restart the Solr pods afterwards, or run 3 ZooKeeper replicas.

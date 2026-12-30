@@ -26,8 +26,9 @@ import (
 )
 
 const (
-	externalDNSAnnotationKey = "external-dns.alpha.kubernetes.io/hostname"
-	dot                      = "."
+	externalDNSAnnotationKey     = "external-dns.alpha.kubernetes.io/hostname"
+	adminServerEnabledAnnotation = "zookeeper.pravega.io/admin-server-enabled"
+	dot                          = "."
 )
 
 func headlessDomain(z *v1beta1.ZookeeperCluster) string {
@@ -98,7 +99,12 @@ func MakeStatefulSet(z *v1beta1.ZookeeperCluster) *appsv1.StatefulSet {
 							"kind": "ZookeeperMember",
 						},
 					),
-					Annotations: z.Spec.Pod.Annotations,
+					Annotations: mergeLabels(
+						z.Spec.Pod.Annotations,
+						map[string]string{
+							adminServerEnabledAnnotation: strconv.FormatBool(z.Spec.IsAdminServerEnabled()),
+						},
+					),
 				},
 				Spec: makeZkPodSpec(z, extraVolumes),
 			},
@@ -107,11 +113,27 @@ func MakeStatefulSet(z *v1beta1.ZookeeperCluster) *appsv1.StatefulSet {
 	}
 }
 
+// zookeeperContainerPorts hides the AdminServer port while it is disabled
+// without deleting it from the CR. This preserves custom ports across off/on
+// cycles; Services and zoo.cfg apply the same enabled check independently.
+func zookeeperContainerPorts(z *v1beta1.ZookeeperCluster) []v1.ContainerPort {
+	if z.Spec.IsAdminServerEnabled() {
+		return z.Spec.Ports
+	}
+	ports := make([]v1.ContainerPort, 0, len(z.Spec.Ports))
+	for _, port := range z.Spec.Ports {
+		if port.Name != "admin-server" {
+			ports = append(ports, port)
+		}
+	}
+	return ports
+}
+
 func makeZkPodSpec(z *v1beta1.ZookeeperCluster, volumes []v1.Volume) v1.PodSpec {
 	zkContainer := v1.Container{
 		Name:  "zookeeper",
 		Image: z.Spec.Image.ToString(),
-		Ports: z.Spec.Ports,
+		Ports: zookeeperContainerPorts(z),
 		Env: []v1.EnvVar{
 			{
 				Name: "ENVOY_SIDECAR_STATUS",
@@ -268,7 +290,9 @@ func MakeHeadlessService(z *v1beta1.ZookeeperCluster) *v1.Service {
 		{Name: "tcp-quorum", Port: ports.Quorum},
 		{Name: "tcp-leader-election", Port: ports.Leader},
 		{Name: "tcp-metrics", Port: ports.Metrics},
-		{Name: "tcp-admin-server", Port: ports.AdminServer},
+	}
+	if z.Spec.IsAdminServerEnabled() {
+		svcPorts = append(svcPorts, v1.ServicePort{Name: "tcp-admin-server", Port: ports.AdminServer})
 	}
 	return makeService(headlessSvcName(z), svcPorts, false, false, z.Spec.HeadlessService.Annotations, z)
 }
@@ -278,9 +302,13 @@ func makeZkConfigString(z *v1beta1.ZookeeperCluster) string {
 
 	var zkConfig = ""
 	for key, value := range z.Spec.Conf.AdditionalConfig {
+		if key == "admin.enableServer" {
+			// Emit this once, after defaulting, using the normalized opt-in value.
+			continue
+		}
 		zkConfig = zkConfig + fmt.Sprintf("%s=%s\n", key, value)
 	}
-	return zkConfig + "4lw.commands.whitelist=cons, envi, conf, crst, srvr, stat, mntr, ruok\n" +
+	zkConfig += "4lw.commands.whitelist=cons, envi, conf, crst, srvr, stat, mntr, ruok\n" +
 		"dataDir=/data\n" +
 		"standaloneEnabled=false\n" +
 		"reconfigEnabled=true\n" +
@@ -302,9 +330,16 @@ func makeZkConfigString(z *v1beta1.ZookeeperCluster) string {
 		"maxSessionTimeout=" + strconv.Itoa(z.Spec.Conf.MaxSessionTimeout) + "\n" +
 		"autopurge.snapRetainCount=" + strconv.Itoa(z.Spec.Conf.AutoPurgeSnapRetainCount) + "\n" +
 		"autopurge.purgeInterval=" + strconv.Itoa(z.Spec.Conf.AutoPurgePurgeInterval) + "\n" +
-		"quorumListenOnAllIPs=" + strconv.FormatBool(z.Spec.Conf.QuorumListenOnAllIPs) + "\n" +
-		"admin.serverPort=" + strconv.Itoa(int(ports.AdminServer)) + "\n" +
-		"dynamicConfigFile=/data/zoo.cfg.dynamic\n"
+		"quorumListenOnAllIPs=" + strconv.FormatBool(z.Spec.Conf.QuorumListenOnAllIPs) + "\n"
+	if z.Spec.IsAdminServerEnabled() {
+		zkConfig += "admin.enableServer=true\n" +
+			"admin.serverPort=" + strconv.Itoa(int(ports.AdminServer)) + "\n"
+	} else {
+		zkConfig += "admin.enableServer=false\n"
+	}
+	// Keep dynamicConfigFile last: zookeeperStart.sh preserves that line when
+	// copying static configuration during a restart.
+	return zkConfig + "dynamicConfigFile=/data/zoo.cfg.dynamic\n"
 }
 
 func makeZkLog4JQuietConfigString() string {
@@ -327,14 +362,17 @@ func makeZkLog4JConfigString() string {
 
 func makeZkEnvConfigString(z *v1beta1.ZookeeperCluster) string {
 	ports := z.ZookeeperPorts()
-	return "#!/usr/bin/env bash\n\n" +
+	envConfig := "#!/usr/bin/env bash\n\n" +
 		"DOMAIN=" + headlessDomain(z) + "\n" +
 		"QUORUM_PORT=" + strconv.Itoa(int(ports.Quorum)) + "\n" +
 		"LEADER_PORT=" + strconv.Itoa(int(ports.Leader)) + "\n" +
 		"CLIENT_HOST=" + z.GetClientServiceName() + "\n" +
-		"CLIENT_PORT=" + strconv.Itoa(int(ports.Client)) + "\n" +
-		"ADMIN_SERVER_HOST=" + z.GetAdminServerServiceName() + "\n" +
-		"ADMIN_SERVER_PORT=" + strconv.Itoa(int(ports.AdminServer)) + "\n" +
+		"CLIENT_PORT=" + strconv.Itoa(int(ports.Client)) + "\n"
+	if z.Spec.IsAdminServerEnabled() {
+		envConfig += "ADMIN_SERVER_HOST=" + z.GetAdminServerServiceName() + "\n" +
+			"ADMIN_SERVER_PORT=" + strconv.Itoa(int(ports.AdminServer)) + "\n"
+	}
+	return envConfig +
 		"CLUSTER_NAME=" + z.GetName() + "\n" +
 		"CLUSTER_SIZE=" + fmt.Sprint(z.Spec.Replicas) + "\n"
 }

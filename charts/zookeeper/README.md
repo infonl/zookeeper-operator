@@ -49,6 +49,8 @@ This command removes all the Kubernetes components associated with the chart and
 
 ## Configuration
 
+Post-install/upgrade validation is enabled by default and polls readiness, replica count and image version instead of sleeping for 30 seconds. Set `hooks.postInstallUpgrade=false` to omit the Job and its RBAC/resources. The Job runs as UID/GID 65534 with a read-only root filesystem and writable `/tmp` emptyDir for kubectl's cache; its ServiceAccount token must remain mounted for the Kubernetes API.
+
 The following table lists the configurable parameters of the zookeeper chart and their default values.
 
 | Parameter | Description | Default |
@@ -56,8 +58,8 @@ The following table lists the configurable parameters of the zookeeper chart and
 | `replicas` | Expected size of the zookeeper cluster (valid range is from 1 to 7) | `3` |
 | `maxUnavailableReplicas` | Max unavailable replicas in pdb | `1` |
 | `triggerRollingRestart` | If true, the zookeeper cluster is restarted. After the restart is triggered, this value is auto-reverted to false. | `false` |
-| `image.repository` | Image repository | `pravega/zookeeper` |
-| `image.tag` | Image tag | `0.2.15` |
+| `image.repository` | Image repository | `ghcr.io/infonl/zookeeper` |
+| `image.tag` | Image tag | `0.2.17-rc.3` |
 | `image.pullPolicy` | Image pull policy | `IfNotPresent` |
 | `domainName` | External host name appended for dns annotation | |
 | `kubernetesClusterDomain` | Domain of the kubernetes cluster | `cluster.local` |
@@ -88,12 +90,12 @@ The following table lists the configurable parameters of the zookeeper chart and
 | `clientService.annotations` | Specifies the annotations to attach to client Service the operator creates. | {} |
 | `headlessService` | Defines the policy to create headless Service for the zookeeper cluster. | {} |
 | `headlessService.annotations` | Specifies the annotations to attach to headless Service the operator creates. | {} |
-| `adminServerService` | Defines the policy to create AdminServer Service for the zookeeper cluster. | {} |
+| `adminServerService` | Defines the AdminServer Service policy; used only after the `config.additionalConfig` opt-in below. | {} |
 | `adminServerService.annotations` | Specifies the annotations to attach to AdminServer Service the operator creates. | {} |
-| `adminServerService.external` | Specifies if LoadBalancer should be created for the AdminServer. True means LoadBalancer will be created, false - only ClusterIP will be used. Keep `false`: the AdminServer runs on Jetty 9.4.x, which has un-patchable CVEs (see `SECURITY.md`). | false |
-| `networkPolicy.enabled` | Create an opt-in ingress NetworkPolicy for the ZK pods. Restricts AdminServer (`:8080`) and metrics (`:7000`) to same-namespace / selected peers. Review selectors before enabling. | false |
+| `adminServerService.external` | Specifies if a LoadBalancer should be created for an opted-in AdminServer. Keep `false`: AdminServer runs on Jetty 9.4.x with unpatched CVEs (see `SECURITY.md`). | false |
+| `networkPolicy.enabled` | Create an opt-in ingress NetworkPolicy for the ZK pods. Metrics (`:7000` by default) are always included; AdminServer (`:8080`) is included only after opt-in. Ports follow `ports`; review selectors before enabling. | false |
 | `networkPolicy.clientFrom` | Ingress sources allowed to reach the client port `:2181`. Empty = allow from anywhere. Must still permit the operator and your clients. | `[]` |
-| `networkPolicy.adminAndMetricsFrom` | Ingress sources allowed to reach `:8080` and `:7000`. Empty = same namespace only. | `[]` |
+| `networkPolicy.adminAndMetricsFrom` | Ingress sources allowed to reach metrics and any opted-in AdminServer. Empty = same namespace only; allow cross-namespace Prometheus explicitly and verify the scrape. | `[]` |
 | `networkPolicy.extraIngress` | Extra raw ingress rules appended to the NetworkPolicy verbatim. | `[]` |
 | `config.initLimit` | Amount of time (in ticks) to allow followers to connect and sync to a leader | `10` |
 | `config.tickTime` | Length of a single tick which is the basic time unit used by Zookeeper (measured in milliseconds) | `2000` |
@@ -110,7 +112,14 @@ The following table lists the configurable parameters of the zookeeper chart and
 | `config.autoPurgeSnapRetainCount` | The number of snapshots to be retained | `3`
 | `config.autoPurgePurgeInterval` | The time interval in hours for which the purge task has to be triggered | `1`
 | `config.quorumListenOnAllIPs` | Whether Zookeeper server will listen for connections from its peers on all available IP addresses | `false` |
-| `config.additionalConfig` | Additional zookeeper coniguration parameters that should be defined in generated zoo.cfg file | `{}` |
+| `config.additionalConfig` | Additional ZooKeeper configuration. AdminServer is disabled by default; set `admin.enableServer: "true"` here to opt in. This existing CR channel also works through ZAC/Solr Operator without a new CRD field. Prometheus `:7000` remains enabled either way. | `{}` |
+| `hooks.postInstallUpgrade` | Create the post-install/post-upgrade validation Job, Role and ServiceAccount | `true` |
+| `hooks.timeoutSeconds` | Maximum time the validation script polls readiness, replica count and image version | `300` |
+| `hooks.pollIntervalSeconds` | Interval between validation attempts; must be greater than zero | `5` |
+| `hooks.requestTimeoutSeconds` | Per-request kubectl deadline; each attempt also has a `hooks.timeoutSeconds` wall-clock limit, with a fresh budget for backoff retries | `10` |
+| `hooks.resources` | CPU/memory requests and limits for the validation Job | `{requests: {cpu: 50m, memory: 64Mi}, limits: {cpu: 200m, memory: 128Mi}}` |
+| `hooks.podSecurityContext` | Pod security for the validation Job; `fsGroup: 65534` makes `/tmp` writable and seccomp is RuntimeDefault | see `values.yaml` |
+| `hooks.image.securityContext` | Container security for the validation Job; this existing path is consumed directly by the template | see `values.yaml` |
 | `storageType` | Type of storage that can be used it can take either ephemeral or persistence as value | `persistence` |
 | `persistence.reclaimPolicy` | Reclaim policy for persistent volumes | `Delete` |
 | `persistence.annotations` | Specifies the annotations to attach to pvcs | `{}` |`

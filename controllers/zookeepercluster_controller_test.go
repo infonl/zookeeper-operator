@@ -19,11 +19,13 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/pravega/zookeeper-operator/api/v1beta1"
@@ -811,5 +813,81 @@ var _ = Describe("ZookeeperCluster Controller", func() {
 				Ω(oldRestartValue).NotTo(Equal(newRestartValue))
 			})
 		})
+	})
+})
+
+var _ = Describe("AdminServer service reconciliation", func() {
+	const (
+		name      = "example"
+		namespace = "default"
+	)
+
+	var (
+		z  *v1beta1.ZookeeperCluster
+		cl client.Client
+		r  *ZookeeperClusterReconciler
+	)
+
+	BeforeEach(func() {
+		z = &v1beta1.ZookeeperCluster{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, UID: types.UID("test-uid")},
+		}
+		s := scheme.Scheme
+		s.AddKnownTypes(v1beta1.GroupVersion, z)
+		cl = fake.NewClientBuilder().WithScheme(s).WithRuntimeObjects(z).Build()
+		r = &ZookeeperClusterReconciler{Client: cl, Scheme: s, ZkClient: new(MockZookeeperClient)}
+	})
+
+	It("does not create a Service by default", func() {
+		z.WithDefaults()
+		Ω(r.reconcileAdminServerService(z)).To(Succeed())
+		err := cl.Get(context.TODO(), types.NamespacedName{
+			Name: z.GetAdminServerServiceName(), Namespace: namespace,
+		}, &corev1.Service{})
+		Ω(apierrors.IsNotFound(err)).To(BeTrue())
+	})
+
+	It("creates the Service after the additionalConfig opt-in", func() {
+		z.Spec.Conf.AdditionalConfig = map[string]string{"admin.enableServer": "true"}
+		z.WithDefaults()
+		Ω(r.reconcileAdminServerService(z)).To(Succeed())
+		svc := &corev1.Service{}
+		Ω(cl.Get(context.TODO(), types.NamespacedName{
+			Name: z.GetAdminServerServiceName(), Namespace: namespace,
+		}, svc)).To(Succeed())
+		Ω(svc.Spec.Ports).To(HaveLen(1))
+		Ω(svc.Spec.Ports[0].Port).To(BeEquivalentTo(8080))
+	})
+
+	It("deletes a stale Service when AdminServer is disabled", func() {
+		z.Spec.Conf.AdditionalConfig = map[string]string{"admin.enableServer": "true"}
+		z.WithDefaults()
+		stale := zk.MakeAdminServerService(z)
+		Ω(controllerutil.SetControllerReference(z, stale, scheme.Scheme)).To(Succeed())
+		cl = fake.NewClientBuilder().WithScheme(scheme.Scheme).WithRuntimeObjects(z, stale).Build()
+		r.Client = cl
+		z.Spec.Conf.AdditionalConfig["admin.enableServer"] = "false"
+		z.WithDefaults()
+
+		Ω(r.reconcileAdminServerService(z)).To(Succeed())
+		err := cl.Get(context.TODO(), types.NamespacedName{
+			Name: z.GetAdminServerServiceName(), Namespace: namespace,
+		}, &corev1.Service{})
+		Ω(apierrors.IsNotFound(err)).To(BeTrue())
+	})
+
+	It("refuses to delete a Service owned by someone else", func() {
+		z.WithDefaults()
+		unowned := &corev1.Service{ObjectMeta: metav1.ObjectMeta{
+			Name: z.GetAdminServerServiceName(), Namespace: namespace,
+		}}
+		cl = fake.NewClientBuilder().WithScheme(scheme.Scheme).WithRuntimeObjects(z, unowned).Build()
+		r.Client = cl
+
+		err := r.reconcileAdminServerService(z)
+		Ω(err).To(MatchError(ContainSubstring("it is not controlled by ZookeeperCluster")))
+		Ω(cl.Get(context.TODO(), types.NamespacedName{
+			Name: z.GetAdminServerServiceName(), Namespace: namespace,
+		}, &corev1.Service{})).To(Succeed())
 	})
 })

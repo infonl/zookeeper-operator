@@ -113,13 +113,25 @@ put the gate back to red; the analysis below stands either way.
 
 **Compensating controls:**
 
-- `adminServerService.external` stays `false` — no LoadBalancer for `:8080`.
+- AdminServer is disabled by default (`admin.enableServer=false`). An explicit
+  `spec.config.additionalConfig["admin.enableServer"] = "true"` opts in through
+  the existing CR channel, including ZAC/Solr Operator paths that cannot set a
+  new CRD field. Only the opt-in creates the dedicated Service and headless
+  `:8080` port; disabling removes stale Services during upgrade.
+- `adminServerService.external` must stay `false` — no LoadBalancer for `:8080`.
+- Prometheus on `:7000` is a **separate Jetty server** and remains enabled when
+  AdminServer is disabled. The headless Service keeps `tcp-metrics`; restrict it
+  to the actual monitoring scrapers and verify a real scrape after upgrades.
+  Disabling AdminServer therefore reduces exposure but does not remove these
+  Jetty CVEs from the metrics endpoint.
 - The `zookeeper` chart ships an opt-in ingress `NetworkPolicy`
-  (`networkPolicy.enabled=true`) that restricts the AdminServer port (`:8080`)
-  and metrics port (`:7000`) to same-namespace / explicitly selected peers.
-- AdminServer Digest authentication is not configured by the operator, so the
-  Digest-auth bypass has no privileged endpoint to bypass to; the AdminServer
-  is reachable in-cluster only.
+  (`networkPolicy.enabled=true`). It renders the configured ports, includes
+  AdminServer only after opt-in, and always includes metrics. Review client and
+  monitoring peers before enabling; policies are additive and CNI enforcement
+  must be tested. Do not enable the generic policy unchanged everywhere.
+- No Jetty HTTP Digest authentication configuration was found in the standard
+  operator path. ZooKeeper's `digest` ACL provider is separate from Jetty HTTP
+  Digest; low reachability is plausible, not proof that the CVE is impossible.
 
 **Suppression:** `.trivyignore` (all four CVE ids).
 
