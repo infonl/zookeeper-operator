@@ -42,9 +42,14 @@ var _ = Describe("Operations with multiple cluster", func() {
 
 				zk, err := zk_e2eutil.CreateCluster(logger, k8sClient, defaultCluster)
 				Expect(err).NotTo(HaveOccurred())
-
-				Expect(zk_e2eutil.WaitForClusterToBecomeReady(logger, k8sClient, zk, podSize)).NotTo(HaveOccurred())
 				clusters = append(clusters, zk)
+			}
+
+			// Submit every CR before waiting so the operator reconciles all three
+			// ensembles concurrently. Waiting for each one first serialized most
+			// of this shard without adding coverage.
+			for _, zk := range clusters {
+				Expect(zk_e2eutil.WaitForClusterToBecomeReady(logger, k8sClient, zk, podSize)).NotTo(HaveOccurred())
 			}
 
 			// This is to get the latest zk cluster object
@@ -70,9 +75,13 @@ var _ = Describe("Operations with multiple cluster", func() {
 
 			Expect(zk_e2eutil.WaitForClusterToBecomeReady(logger, k8sClient, zk1, podSize)).NotTo(HaveOccurred())
 
+			// Delete all three CRs before waiting as well; termination then
+			// proceeds concurrently while each cluster's own pods/PVCs are still
+			// checked independently by label selector.
 			for _, zk := range clusters {
 				Expect(zk_e2eutil.DeleteCluster(logger, k8sClient, zk)).NotTo(HaveOccurred())
-
+			}
+			for _, zk := range clusters {
 				Expect(zk_e2eutil.WaitForClusterToTerminate(logger, k8sClient, zk)).NotTo(HaveOccurred())
 			}
 
