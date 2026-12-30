@@ -1,3 +1,7 @@
+{{- if le (int .Values.hooks.timeoutSeconds) 0 }}{{ fail "hooks.timeoutSeconds must be greater than zero" }}{{ end }}
+{{- if le (int .Values.hooks.pollIntervalSeconds) 0 }}{{ fail "hooks.pollIntervalSeconds must be greater than zero" }}{{ end }}
+{{- if le (int .Values.hooks.requestTimeoutSeconds) 0 }}{{ fail "hooks.requestTimeoutSeconds must be greater than zero" }}{{ end }}
+{{- if .Values.hooks.postInstallUpgrade }}
 kind: Role
 apiVersion: rbac.authorization.k8s.io/v1
 metadata:
@@ -11,7 +15,9 @@ rules:
 - apiGroups:
   - zookeeper.pravega.io
   resources:
-  - "*"
+  - zookeeperclusters
+  resourceNames:
+  - {{ template "zookeeper.fullname" . }}
   verbs:
   - get
 ---
@@ -60,44 +66,38 @@ metadata:
 data:
   validations.sh: |
     #!/bin/sh
-    set +e
-    sleep 30
-    echo "Checking for ready ZK replicas"
-    kubectl get ZookeeperCluster -n {{ .Release.Namespace }} {{ template "zookeeper.fullname" . }}  -o jsonpath='{.status.conditions[?(@.type=="PodsReady")].status}' | grep True
-    if [ $? != 0 ]; then
-        echo "ZK replicas not ready"
-        exit 1
-    fi
-    set -e
-    replicasZk=`kubectl get ZookeeperCluster -n {{ .Release.Namespace }} {{ template "zookeeper.fullname" . }} -o jsonpath='{.spec.replicas}'`
-    readyReplicasZk=`kubectl get ZookeeperCluster -n {{ .Release.Namespace }} {{ template "zookeeper.fullname" . }} -o jsonpath='{.status.readyReplicas}'`
-    currentVersionZk=`kubectl get ZookeeperCluster -n {{ .Release.Namespace }} {{ template "zookeeper.fullname" . }} -o jsonpath='{.status.currentVersion}'`
-    targetVersionZk=`kubectl get ZookeeperCluster -n {{ .Release.Namespace }} {{ template "zookeeper.fullname" . }} -o jsonpath='{.spec.image.tag}'`
+    set -u
+    timeout={{ .Values.hooks.timeoutSeconds }}
+    interval={{ .Values.hooks.pollIntervalSeconds }}
+    request_timeout={{ .Values.hooks.requestTimeoutSeconds }}
+    elapsed=0
 
-    echo
-    echo "ZookeeperCluster replicas: $replicasZk"
-    echo "ZookeeperCluster readyReplicas: $readyReplicasZk"
-    echo "ZookeeperCluster currentVersion: $currentVersionZk"
-    echo "ZookeeperCluster targetVersion: $targetVersionZk"
-    echo
-    if [[ -z $readyReplicasZk ]]; then
-        echo "No ready ZK replicas"
-        exit 2
-    fi
-    if [[ $replicasZk != $readyReplicasZk ]]; then
-        echo "Wrong number of ZK replicas"
-        exit 3
-    fi
-    if [[ -z $currentVersionZk ]]; then
-        echo "Current ZK version not set"
-        exit 4
-    fi
-    if [[ $currentVersionZk != $targetVersionZk ]]; then
-        echo "Wrong current ZK version"
-        exit 5
-    fi
+    kubectl_get() {
+        kubectl --request-timeout="${request_timeout}s" get ZookeeperCluster -n {{ .Release.Namespace }} {{ template "zookeeper.fullname" . }} "$@"
+    }
 
-    echo "ZookeeperCluster is ready"
+    while true; do
+        podsReady=$(kubectl_get -o jsonpath='{.status.conditions[?(@.type=="PodsReady")].status}' 2>/dev/null)
+        replicasZk=$(kubectl_get -o jsonpath='{.spec.replicas}' 2>/dev/null)
+        readyReplicasZk=$(kubectl_get -o jsonpath='{.status.readyReplicas}' 2>/dev/null)
+        currentVersionZk=$(kubectl_get -o jsonpath='{.status.currentVersion}' 2>/dev/null)
+        targetVersionZk=$(kubectl_get -o jsonpath='{.spec.image.tag}' 2>/dev/null)
+
+        if [ "$podsReady" = "True" ] && [ -n "$readyReplicasZk" ] && [ "$replicasZk" = "$readyReplicasZk" ] && [ -n "$currentVersionZk" ] && [ "$currentVersionZk" = "$targetVersionZk" ]; then
+            echo "ZookeeperCluster is ready: $readyReplicasZk/$replicasZk replicas, version $currentVersionZk"
+            exit 0
+        fi
+
+        if [ "$elapsed" -ge "$timeout" ]; then
+            echo "Timed out waiting for ZookeeperCluster after ${elapsed}s"
+            echo "PodsReady=$podsReady replicas=$readyReplicasZk/$replicasZk currentVersion=$currentVersionZk targetVersion=$targetVersionZk"
+            exit 1
+        fi
+
+        echo "Waiting for ZookeeperCluster readiness (${elapsed}s/${timeout}s)"
+        sleep "$interval"
+        elapsed=$((elapsed + interval))
+    done
 ---
 
 apiVersion: batch/v1
@@ -119,23 +119,35 @@ spec:
 {{ toYaml .Values.hooks.pod.annotations | indent 8 }}
       {{- end }}
     spec:
+      securityContext:
+{{ toYaml .Values.hooks.podSecurityContext | indent 8 }}
       serviceAccountName: {{ template "zookeeper.fullname" . }}-post-install-upgrade
       restartPolicy: Never
       containers:
       - name: post-install-upgrade-job
         image: "{{ .Values.hooks.image.repository }}:{{ .Values.hooks.image.tag }}"
-        {{- if .Values.hooks.securityContext }}
         securityContext:
-{{ toYaml .Values.hooks.securityContext | indent 10 }}
-        {{- end }}
+{{ toYaml .Values.hooks.image.securityContext | indent 10 }}
+        env:
+          - name: HOME
+            value: /tmp
+        resources:
+{{ toYaml .Values.hooks.resources | indent 10 }}
         command:
+          - /usr/bin/timeout
+          - "{{ .Values.hooks.timeoutSeconds }}"
           - /scripts/validations.sh
         volumeMounts:
           - name: sh
             mountPath: /scripts
             readOnly: true
+          - name: tmp
+            mountPath: /tmp
       volumes:
         - name: sh
           configMap:
             name: {{ template "zookeeper.fullname" . }}-post-install-upgrade
             defaultMode: 0555
+        - name: tmp
+          emptyDir: {}
+{{- end }}

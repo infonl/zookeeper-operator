@@ -9,6 +9,20 @@
 # listed below. Make sure `clientFrom` still permits the zookeeper-operator
 # (it connects on :2181 to drive dynamic reconfiguration) and any application
 # clients, and that `adminAndMetricsFrom` permits your Prometheus.
+{{- $clientPort := 2181 }}
+{{- $quorumPort := 2888 }}
+{{- $leaderPort := 3888 }}
+{{- $metricsPort := 7000 }}
+{{- $adminServerPort := 8080 }}
+{{- $additionalConfig := .Values.config.additionalConfig | default dict }}
+{{- $adminServerEnabled := eq (get $additionalConfig "admin.enableServer" | toString | trim) "true" }}
+{{- range .Values.ports }}
+{{- if eq .name "client" }}{{ $clientPort = .containerPort }}{{ end }}
+{{- if eq .name "quorum" }}{{ $quorumPort = .containerPort }}{{ end }}
+{{- if eq .name "leader-election" }}{{ $leaderPort = .containerPort }}{{ end }}
+{{- if eq .name "metrics" }}{{ $metricsPort = .containerPort }}{{ end }}
+{{- if eq .name "admin-server" }}{{ $adminServerPort = .containerPort }}{{ end }}
+{{- end }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -25,29 +39,32 @@ spec:
   ingress:
     # ZooKeeper client port.
     - ports:
-        - port: 2181
+        - port: {{ $clientPort }}
           protocol: TCP
       {{- with .Values.networkPolicy.clientFrom }}
       from:
 {{ toYaml . | indent 8 }}
       {{- end }}
 
-    # Quorum (2888) and leader election (3888) - ensemble members only.
+    # Quorum and leader election - ensemble members only.
     - ports:
-        - port: 2888
+        - port: {{ $quorumPort }}
           protocol: TCP
-        - port: 3888
+        - port: {{ $leaderPort }}
           protocol: TCP
       from:
         - podSelector:
             matchLabels:
               app: {{ template "zookeeper.fullname" . }}
 
-    # AdminServer (8080, Jetty) and Prometheus metrics (7000).
+    # Prometheus metrics always remain allowed to the selected scrapers.
+    # AdminServer is included only when explicitly enabled.
     - ports:
-        - port: 8080
+        {{- if $adminServerEnabled }}
+        - port: {{ $adminServerPort }}
           protocol: TCP
-        - port: 7000
+        {{- end }}
+        - port: {{ $metricsPort }}
           protocol: TCP
       from:
         {{- with .Values.networkPolicy.adminAndMetricsFrom }}

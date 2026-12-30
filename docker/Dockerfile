@@ -27,19 +27,18 @@ COPY zk-deps/pom.xml ./pom.xml
 RUN mvn -B -q package
 
 # ---- ZooKeeper distribution, re-based on a current Ubuntu JRE ----
-# The official zookeeper:3.9.5-jre-17 image is Ubuntu 22.04 (jammy) and carries
+# The official zookeeper:3.9.7-jre-17 image is Ubuntu 22.04 (jammy) and carries
 # ~25 OS CVEs that have no jammy fix. We take the exact ZooKeeper distribution
 # and entrypoint from that image but re-base them on eclipse-temurin:25-jre-noble
 # (Ubuntu 24.04), which ships current libc / openssl / zlib / sqlite / etc.
 # Java 25 LTS rather than upstream's 17: Temurin support runs to 2031-09
-# (17 ends 2027-10). ZooKeeper 3.9.5 and zu.jar were smoke-tested on 25.
-# Everything ZK-version-specific still comes from upstream via COPY --from, so a
-# ZK bump stays a one-line tag change.
+# (17 ends 2027-10). This image runs ZooKeeper 3.9.7 and zu.jar on Java 25.
+# ZK-version-specific files still come from upstream via COPY --from.
 #
 # The upstream entrypoint drops privileges with `gosu`, a Go binary last built
 # with Go 1.18 (100+ stale stdlib CVEs). We swap it for `setpriv` (util-linux,
 # already in the base) which does the same job with no Go.
-FROM ${DOCKER_REGISTRY:+$DOCKER_REGISTRY/}zookeeper:3.9.5-jre-17 AS zk-dist
+FROM ${DOCKER_REGISTRY:+$DOCKER_REGISTRY/}zookeeper:3.9.7-jre-17 AS zk-dist
 
 FROM ${DOCKER_REGISTRY:+$DOCKER_REGISTRY/}eclipse-temurin:25-jre-noble
 RUN set -eux; \
@@ -51,12 +50,12 @@ RUN set -eux; \
     useradd -r -g zookeeper --uid=1000 zookeeper; \
     mkdir -p /data /datalog /logs
 COPY --from=zk-dist /docker-entrypoint.sh /docker-entrypoint.sh
-COPY --from=zk-dist /apache-zookeeper-3.9.5-bin /apache-zookeeper-3.9.5-bin
+COPY --from=zk-dist /apache-zookeeper-3.9.7-bin /apache-zookeeper-3.9.7-bin
 COPY --from=zk-dist /conf /conf
 RUN set -eux; \
     sed -i 's#exec gosu zookeeper #exec setpriv --reuid=zookeeper --regid=zookeeper --init-groups #' /docker-entrypoint.sh; \
     grep -q 'setpriv --reuid=zookeeper' /docker-entrypoint.sh; \
-    chown -R zookeeper:zookeeper /apache-zookeeper-3.9.5-bin /conf /data /datalog /logs
+    chown -R zookeeper:zookeeper /apache-zookeeper-3.9.7-bin /conf /data /datalog /logs
 ENV ZOO_CONF_DIR=/conf \
     ZOO_DATA_DIR=/data \
     ZOO_DATA_LOG_DIR=/datalog \
@@ -68,11 +67,13 @@ ENV ZOO_CONF_DIR=/conf \
     ZOO_AUTOPURGE_SNAPRETAINCOUNT=3 \
     ZOO_MAX_CLIENT_CNXNS=60 \
     ZOO_STANDALONE_ENABLED=true \
-    ZOO_ADMINSERVER_ENABLED=true \
+    ZOO_ADMINSERVER_ENABLED=false \
     ZOOCFGDIR=/conf \
-    PATH="$PATH:/apache-zookeeper-3.9.5-bin/bin"
-WORKDIR /apache-zookeeper-3.9.5-bin
-EXPOSE 2181 2888 3888 8080
+    PATH="$PATH:/apache-zookeeper-3.9.7-bin/bin"
+WORKDIR /apache-zookeeper-3.9.7-bin
+# AdminServer (:8080) is opt-in via ZOO_ADMINSERVER_ENABLED=true or zoo.cfg.
+# Prometheus metrics (:7000) remain enabled independently of AdminServer.
+EXPOSE 2181 2888 3888 7000
 VOLUME ["/data", "/datalog", "/logs"]
 ENTRYPOINT ["/docker-entrypoint.sh"]
 CMD ["zkServer.sh", "start-foreground"]
@@ -87,12 +88,11 @@ RUN apt-get -q update && \
     apt-get install -y --no-install-recommends dnsutils curl procps socat && \
     rm -rf /var/lib/apt/lists/*
 
-# Replace the vulnerable jars ZooKeeper 3.9.5 ships (netty 4.1.130, jackson
-# 2.15.2, jline 3.25.1, logback 1.3.15, snappy-java 1.1.10.5) with the CVE-fixed
-# versions resolved
-# above. The script fails the build if an expected jar is missing from the base
-# image, so a future ZK bump that reorganises lib/ cannot silently ship
-# vulnerable jars.
+# Replace the jars ZooKeeper 3.9.7 bundles (netty 4.1.138, jackson 2.22.3,
+# jline 3.30.14, logback 1.3.15, snappy-java 1.1.10.5) with the current
+# CVE-fixed versions resolved above. The script fails the build if an expected
+# jar is missing from the base image, so a future ZK bump that reorganises lib/
+# cannot silently ship vulnerable jars.
 #
 # Jetty 9.4.58 (CVE-2026-2332, CVE-2026-10050, CVE-2024-6763, CVE-2026-6790) is
 # NOT patched here: 9.4.60+ is paid-support-only and ZK 3.9.x cannot move to
@@ -100,7 +100,7 @@ RUN apt-get -q update && \
 # compensating controls.
 COPY --from=dep-resolver /overrides/ /tmp/zk-overrides/
 COPY zk-lib-override.sh /tmp/zk-lib-override.sh
-RUN sh /tmp/zk-lib-override.sh /apache-zookeeper-3.9.5-bin/lib /tmp/zk-overrides && \
+RUN sh /tmp/zk-lib-override.sh /apache-zookeeper-3.9.7-bin/lib /tmp/zk-overrides && \
     rm -rf /tmp/zk-overrides /tmp/zk-lib-override.sh
 # Runs as root like the upstream image; /docker-entrypoint.sh drops to the
 # unprivileged `zookeeper` user via setpriv (swapped in from upstream's gosu

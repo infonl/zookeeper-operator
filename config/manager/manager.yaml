@@ -22,11 +22,38 @@ spec:
           # Replace this with the built image name
           image: pravega/zookeeper-operator:0.2.15
           ports:
-          - containerPort: 60000
+          - containerPort: 6000
             name: metrics
+          - containerPort: 8081
+            name: health
           command:
           - zookeeper-operator
+          args:
+          - -metrics-bind-address=127.0.0.1:6000
+          - -health-probe-bind-address=:8081
           imagePullPolicy: Always
+          # No httpGet.host is set: kubelet probes the pod IP, not loopback.
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            periodSeconds: 5
+            timeoutSeconds: 1
+            failureThreshold: 60
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            periodSeconds: 10
+            timeoutSeconds: 1
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+            periodSeconds: 5
+            timeoutSeconds: 1
+            failureThreshold: 3
           # Safe to lock down fully: the manager binary (this Deployment's own
           # `command`) never writes to its own filesystem at runtime - the only
           # code path that does (pkg/yamlexporter, os.Create/os.MkdirAll) is

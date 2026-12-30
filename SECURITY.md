@@ -37,7 +37,7 @@ the module and base-image versions. `govulncheck` is the gate.
 
 ### ZooKeeper image (`./docker`)
 
-**OS base.** The official `zookeeper:3.9.5-jre-17` image is Ubuntu 22.04 and
+**OS base.** The official `zookeeper:3.9.7-jre-17` image is Ubuntu 22.04 and
 carries ~50 unpatched OS CVEs with no jammy fix. `docker/Dockerfile` keeps the
 exact ZooKeeper distribution and entrypoint from that image (via `COPY --from`)
 but re-bases them on `eclipse-temurin:25-jre-noble` (Ubuntu 24.04, Java 25 LTS), then runs
@@ -55,7 +55,7 @@ replacements through Maven:
    **with checksum verification** and copies the full runtime closure to
    `/overrides`.
 2. `docker/zk-lib-override.sh` swaps them into
-   `/apache-zookeeper-3.9.5-bin/lib`, and **fails the build** if any expected
+   `/apache-zookeeper-3.9.7-bin/lib`, and **fails the build** if any expected
    jar is not present in the base image (guards against an upstream ZK image
    reorganising its bundled dependency set).
 
@@ -63,10 +63,11 @@ Currently overridden (all transitive deps pinned to the same version):
 
 | Library | Base image | Overridden to | CVEs |
 |---------|-----------|---------------|------|
-| Netty (`netty-*`, not `tcnative`) | 4.1.130.Final | 4.1.137.Final | CVE-2026-42583, CVE-2026-59901, CVE-2026-44249, CVE-2026-45416, CVE-2026-50010 |
-| Jackson (`jackson-*`) | 2.15.2 | 2.21.7 | GHSA-r7wm-3cxj-wff9, CVE-2026-54512, CVE-2026-54513, CVE-2026-89407, CVE-2026-89425, CVE-2026-91776, CVE-2026-91777 |
-| JLine (`jline`) | 3.25.1 | 3.30.16 | CVE-2026-56740, CVE-2026-56741 |
+| Netty (`netty-*`, not `tcnative`) | 4.1.138.Final | 4.1.142.Final | CVE-2026-89044, earlier Netty findings, and subsequent 4.1.x security fixes |
+| Jackson (`jackson-*`) | 2.22.3 | 2.22.4 | CVE-2026-91776, CVE-2026-91777, earlier Jackson findings, and the current 2.22.x patch |
+| JLine (`jline`) | 3.30.14 | 3.30.17 | CVE-2026-56740, CVE-2026-56741, CVE-2026-77422 |
 | Logback (`logback-classic`, `logback-core`) + `slf4j-api` | 1.3.15 / 2.0.13 | 1.5.38 / 2.0.17 | CVE-2025-11226 (+ CVE-2026-1225, CVE-2026-9828, CVE-2026-10532 LOW) |
+| snappy-java | 1.1.10.5 | 1.1.10.13 | CVE-2026-108106, CVE-2026-93451 and subsequent 1.1.10.x fixes |
 
 The `zu.jar` helper is built with the Kotlin `1.9.25` plugin (was `1.5.31`,
 whose `kotlin-stdlib` had CVE-2022-24329).
@@ -112,13 +113,25 @@ put the gate back to red; the analysis below stands either way.
 
 **Compensating controls:**
 
-- `adminServerService.external` stays `false` — no LoadBalancer for `:8080`.
+- AdminServer is disabled by default (`admin.enableServer=false`). An explicit
+  `spec.config.additionalConfig["admin.enableServer"] = "true"` opts in through
+  the existing CR channel, including ZAC/Solr Operator paths that cannot set a
+  new CRD field. Only the opt-in creates the dedicated Service and headless
+  `:8080` port; disabling removes stale Services during upgrade.
+- `adminServerService.external` must stay `false` — no LoadBalancer for `:8080`.
+- Prometheus on `:7000` is a **separate Jetty server** and remains enabled when
+  AdminServer is disabled. The headless Service keeps `tcp-metrics`; restrict it
+  to the actual monitoring scrapers and verify a real scrape after upgrades.
+  Disabling AdminServer therefore reduces exposure but does not remove these
+  Jetty CVEs from the metrics endpoint.
 - The `zookeeper` chart ships an opt-in ingress `NetworkPolicy`
-  (`networkPolicy.enabled=true`) that restricts the AdminServer port (`:8080`)
-  and metrics port (`:7000`) to same-namespace / explicitly selected peers.
-- AdminServer Digest authentication is not configured by the operator, so the
-  Digest-auth bypass has no privileged endpoint to bypass to; the AdminServer
-  is reachable in-cluster only.
+  (`networkPolicy.enabled=true`). It renders the configured ports, includes
+  AdminServer only after opt-in, and always includes metrics. Review client and
+  monitoring peers before enabling; policies are additive and CNI enforcement
+  must be tested. Do not enable the generic policy unchanged everywhere.
+- No Jetty HTTP Digest authentication configuration was found in the standard
+  operator path. ZooKeeper's `digest` ACL provider is separate from Jetty HTTP
+  Digest; low reachability is plausible, not proof that the CVE is impossible.
 
 **Suppression:** `.trivyignore` (all four CVE ids).
 
@@ -129,7 +142,7 @@ and drop the suppression as soon as either lands.
 
 If the compensating controls ever become insufficient, the path is:
 
-1. Check out the `release-3.9.5` tag of `apache/zookeeper`.
+1. Check out the `release-3.9.7` tag of `apache/zookeeper`.
 2. Bump `jetty.version` to `12.0.x`; change `javax.servlet` → `jakarta.servlet`
    and `org.eclipse.jetty.servlet.*` → `org.eclipse.jetty.ee10.servlet.*` in
    `JettyAdminServer.java`; bump `javax.servlet-api` → `jakarta.servlet-api:6.x`.

@@ -101,6 +101,16 @@ var _ = Describe("Generators Spec", func() {
 					Ω(cfg).To(ContainSubstring("tcpKeepAlive=true\n"))
 				})
 
+				It("should disable AdminServer by default", func() {
+					Ω(cfg).To(ContainSubstring("admin.enableServer=false\n"))
+					Ω(cfg).NotTo(ContainSubstring("admin.enableServer=true\n"))
+				})
+
+				It("should keep Prometheus metrics enabled on port 7000", func() {
+					Ω(cfg).To(ContainSubstring("metricsProvider.className=org.apache.zookeeper.metrics.prometheus.PrometheusMetricsProvider\n"))
+					Ω(cfg).To(ContainSubstring("metricsProvider.httpPort=7000\n"))
+				})
+
 				It("should have a dynamicConfigFile", func() {
 					Ω(cfg).
 						To(ContainSubstring(
@@ -131,12 +141,12 @@ var _ = Describe("Generators Spec", func() {
 					Ω(cfg).To(ContainSubstring("CLIENT_PORT=2181\n"))
 				})
 
-				It("should set the ADMIN_SERVER_HOST", func() {
-					Ω(cfg).To(ContainSubstring("ADMIN_SERVER_HOST=example-admin-server\n"))
+				It("should not set ADMIN_SERVER_HOST by default", func() {
+					Ω(cfg).NotTo(ContainSubstring("ADMIN_SERVER_HOST="))
 				})
 
-				It("should set the ADMIN_SERVER_PORT", func() {
-					Ω(cfg).To(ContainSubstring("ADMIN_SERVER_PORT=8080\n"))
+				It("should not set ADMIN_SERVER_PORT by default", func() {
+					Ω(cfg).NotTo(ContainSubstring("ADMIN_SERVER_PORT="))
 				})
 
 				It("should set the LEADER_PORT", func() {
@@ -145,6 +155,38 @@ var _ = Describe("Generators Spec", func() {
 
 			})
 		})
+		Context("with AdminServer opt-in through additionalConfig", func() {
+			var cm *v1.ConfigMap
+
+			BeforeEach(func() {
+				z := &v1beta1.ZookeeperCluster{
+					ObjectMeta: metav1.ObjectMeta{Name: "example", Namespace: "default"},
+					Spec: v1beta1.ZookeeperClusterSpec{
+						Conf: v1beta1.ZookeeperConfig{AdditionalConfig: map[string]string{
+							"admin.enableServer": "true",
+						}},
+					},
+				}
+				z.WithDefaults()
+				cm = zk.MakeConfigMap(z)
+			})
+
+			It("emits one normalized AdminServer opt-in and keeps metrics enabled", func() {
+				cfg := cm.Data["zoo.cfg"]
+				Ω(strings.Count(cfg, "admin.enableServer=")).To(Equal(1))
+				Ω(cfg).To(ContainSubstring("admin.enableServer=true\n"))
+				Ω(cfg).To(ContainSubstring("admin.serverPort=8080\n"))
+				Ω(cfg).To(ContainSubstring("metricsProvider.httpPort=7000\n"))
+				Ω(strings.HasSuffix(cfg, "dynamicConfigFile=/data/zoo.cfg.dynamic\n")).To(BeTrue())
+			})
+
+			It("sets the AdminServer environment for the opt-in", func() {
+				cfg := cm.Data["env.sh"]
+				Ω(cfg).To(ContainSubstring("ADMIN_SERVER_HOST=example-admin-server\n"))
+				Ω(cfg).To(ContainSubstring("ADMIN_SERVER_PORT=8080\n"))
+			})
+		})
+
 		Context("with overridden kubernetes cluster domain", func() {
 			var cfg string
 
@@ -222,6 +264,67 @@ var _ = Describe("Generators Spec", func() {
 				Ω(*sc.RunAsGroup).To(BeEquivalentTo(1000))
 				Ω(*sc.FSGroup).To(BeEquivalentTo(1000))
 				Ω(*sc.FSGroupChangePolicy).To(Equal(v1.FSGroupChangeOnRootMismatch))
+			})
+		})
+
+		Context("with AdminServer disabled by default", func() {
+			BeforeEach(func() {
+				z := &v1beta1.ZookeeperCluster{
+					ObjectMeta: metav1.ObjectMeta{Name: "example", Namespace: "default"},
+				}
+				z.WithDefaults()
+				sts = zk.MakeStatefulSet(z)
+			})
+
+			It("records the disabled state for controlled rolling upgrades", func() {
+				Ω(sts.Spec.Template.Annotations).To(HaveKeyWithValue(
+					"zookeeper.pravega.io/admin-server-enabled", "false"))
+			})
+
+			It("keeps the metrics container port and removes AdminServer", func() {
+				ports := sts.Spec.Template.Spec.Containers[0].Ports
+				Ω(ports).To(ContainElement(v1.ContainerPort{Name: "metrics", ContainerPort: 7000}))
+				for _, port := range ports {
+					Ω(port.Name).NotTo(Equal("admin-server"))
+				}
+			})
+		})
+
+		Context("with a custom AdminServer port", func() {
+			var z *v1beta1.ZookeeperCluster
+
+			BeforeEach(func() {
+				z = &v1beta1.ZookeeperCluster{
+					ObjectMeta: metav1.ObjectMeta{Name: "example", Namespace: "default"},
+					Spec: v1beta1.ZookeeperClusterSpec{
+						Ports: []v1.ContainerPort{{Name: "admin-server", ContainerPort: 8118}},
+						Conf: v1beta1.ZookeeperConfig{AdditionalConfig: map[string]string{
+							"admin.enableServer": "false",
+						}},
+					},
+				}
+				z.WithDefaults()
+			})
+
+			It("preserves the CR port but hides it from generated resources while disabled", func() {
+				Ω(z.Spec.Ports).To(ContainElement(v1.ContainerPort{Name: "admin-server", ContainerPort: 8118}))
+				sts = zk.MakeStatefulSet(z)
+				for _, port := range sts.Spec.Template.Spec.Containers[0].Ports {
+					Ω(port.Name).NotTo(Equal("admin-server"))
+				}
+				_, err := utils.ServicePortByName(zk.MakeHeadlessService(z).Spec.Ports, "tcp-admin-server")
+				Ω(err).NotTo(BeNil())
+			})
+
+			It("reuses the same custom port after re-enabling", func() {
+				z.Spec.Conf.AdditionalConfig["admin.enableServer"] = "true"
+				z.WithDefaults()
+				sts = zk.MakeStatefulSet(z)
+				Ω(sts.Spec.Template.Spec.Containers[0].Ports).To(ContainElement(
+					v1.ContainerPort{Name: "admin-server", ContainerPort: 8118}))
+				admin, err := utils.ServicePortByName(zk.MakeHeadlessService(z).Spec.Ports, "tcp-admin-server")
+				Ω(err).To(BeNil())
+				Ω(admin.Port).To(BeEquivalentTo(8118))
 			})
 		})
 
@@ -481,6 +584,11 @@ var _ = Describe("Generators Spec", func() {
 			Ω(p.Port).To(BeEquivalentTo(7000))
 		})
 
+		It("should not have an AdminServer port by default", func() {
+			_, err := utils.ServicePortByName(s.Spec.Ports, "tcp-admin-server")
+			Ω(err).NotTo(BeNil())
+		})
+
 		It("should have a client svc name", func() {
 			Ω(s.GetName()).To(Equal("example-headless"))
 		})
@@ -505,6 +613,32 @@ var _ = Describe("Generators Spec", func() {
 			Ω(s.GetAnnotations()).To(HaveKeyWithValue(
 				"exampleAnnotation",
 				"exampleValue"))
+		})
+	})
+
+	Context("#MakeHeadlessService with AdminServer opt-in", func() {
+		var s *v1.Service
+
+		BeforeEach(func() {
+			z := &v1beta1.ZookeeperCluster{
+				ObjectMeta: metav1.ObjectMeta{Name: "example", Namespace: "default"},
+				Spec: v1beta1.ZookeeperClusterSpec{
+					Conf: v1beta1.ZookeeperConfig{AdditionalConfig: map[string]string{
+						"admin.enableServer": "true",
+					}},
+				},
+			}
+			z.WithDefaults()
+			s = zk.MakeHeadlessService(z)
+		})
+
+		It("publishes both AdminServer and Prometheus metrics", func() {
+			admin, err := utils.ServicePortByName(s.Spec.Ports, "tcp-admin-server")
+			Ω(err).To(BeNil())
+			Ω(admin.Port).To(BeEquivalentTo(8080))
+			metrics, err := utils.ServicePortByName(s.Spec.Ports, "tcp-metrics")
+			Ω(err).To(BeNil())
+			Ω(metrics.Port).To(BeEquivalentTo(7000))
 		})
 	})
 
@@ -547,6 +681,9 @@ var _ = Describe("Generators Spec", func() {
 					Labels: map[string]string{
 						"exampleLabel": "exampleValue",
 					},
+					Conf: v1beta1.ZookeeperConfig{AdditionalConfig: map[string]string{
+						"admin.enableServer": "true",
+					}},
 					AdminServerService: v1beta1.AdminServerServicePolicy{
 						Annotations: map[string]string{
 							"exampleAnnotation": "exampleValue",
@@ -599,6 +736,9 @@ var _ = Describe("Generators Spec", func() {
 					Namespace: "default",
 				},
 				Spec: v1beta1.ZookeeperClusterSpec{
+					Conf: v1beta1.ZookeeperConfig{AdditionalConfig: map[string]string{
+						"admin.enableServer": "true",
+					}},
 					AdminServerService: v1beta1.AdminServerServicePolicy{
 						External: true,
 					},

@@ -459,15 +459,33 @@ func (r *ZookeeperClusterReconciler) reconcileHeadlessService(instance *zookeepe
 
 func (r *ZookeeperClusterReconciler) reconcileAdminServerService(instance *zookeeperv1beta1.ZookeeperCluster) (err error) {
 	svc := zk.MakeAdminServerService(instance)
-	if err = controllerutil.SetControllerReference(instance, svc, r.Scheme); err != nil {
-		return err
+	if instance.Spec.IsAdminServerEnabled() {
+		if err = controllerutil.SetControllerReference(instance, svc, r.Scheme); err != nil {
+			return err
+		}
 	}
 	foundSvc := &corev1.Service{}
 	err = r.Client.Get(context.TODO(), types.NamespacedName{
 		Name:      svc.Name,
 		Namespace: svc.Namespace,
 	}, foundSvc)
-	if err != nil && errors.IsNotFound(err) {
+	if !instance.Spec.IsAdminServerEnabled() {
+		if errors.IsNotFound(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !metav1.IsControlledBy(foundSvc, instance) {
+			return fmt.Errorf("refusing to delete AdminServer Service %s/%s: it is not controlled by ZookeeperCluster %s/%s",
+				foundSvc.Namespace, foundSvc.Name, instance.Namespace, instance.Name)
+		}
+		r.Log.Info("Deleting admin server service because AdminServer is disabled",
+			"Service.Namespace", foundSvc.Namespace,
+			"Service.Name", foundSvc.Name)
+		return r.Client.Delete(context.TODO(), foundSvc)
+	}
+	if errors.IsNotFound(err) {
 		r.Log.Info("Creating admin server service",
 			"Service.Namespace", svc.Namespace,
 			"Service.Name", svc.Name)

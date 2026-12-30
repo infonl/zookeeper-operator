@@ -257,11 +257,20 @@ func CheckAdminService(logger logr.Logger, k8client client.Client, z *api.Zookee
 		return err
 	}
 
+	found := false
 	for _, sn := range serviceList.Items {
-		if sn.Name == "zookeeper-admin-server" {
-			logger.Info(fmt.Sprintf("Admin service is enabled servicenameis %v", sn.Name))
-			return nil
+		if sn.Name == z.GetAdminServerServiceName() {
+			found = true
+			break
 		}
 	}
-	return fmt.Errorf("Admin Service is not enabled")
+	enabled := z.Spec.IsAdminServerEnabled()
+	if enabled && !found {
+		return fmt.Errorf("AdminServer is enabled but Service %s is missing", z.GetAdminServerServiceName())
+	}
+	if !enabled && found {
+		return fmt.Errorf("AdminServer is disabled but Service %s still exists", z.GetAdminServerServiceName())
+	}
+	logger.Info(fmt.Sprintf("AdminServer Service presence matches enabled=%t", enabled))
+	return nil
 }
