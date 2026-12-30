@@ -43,13 +43,38 @@ spec:
         ports:
         - containerPort: {{ int .Values.metricsPort }}
           name: metrics
+        - containerPort: {{ int .Values.healthProbePort }}
+          name: health
         command:
         - zookeeper-operator
         args:
         - -metrics-bind-address={{ .Values.metricsBindAddress }}:{{ int .Values.metricsPort }}
+        - -health-probe-bind-address={{ .Values.healthProbeBindAddress }}:{{ int .Values.healthProbePort }}
         {{- if .Values.disableFinalizer }}
         - -disableFinalizer
         {{- end }}
+        # No httpGet.host is set: kubelet probes the pod IP, not loopback.
+        startupProbe:
+          httpGet:
+            path: /healthz
+            port: health
+          periodSeconds: 5
+          timeoutSeconds: 1
+          failureThreshold: 60
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: health
+          periodSeconds: 10
+          timeoutSeconds: 1
+          failureThreshold: 3
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: health
+          periodSeconds: 5
+          timeoutSeconds: 1
+          failureThreshold: 3
         env:
         - name: WATCH_NAMESPACE
           value: "{{ .Values.watchNamespace }}"

@@ -3,8 +3,8 @@ ARG DISTROLESS_DOCKER_REGISTRY
 # Keep in sync with the `go` directive in go.mod. 1.26 is the oldest Go release
 # still receiving security patches. Pinned to a patch release so image scans are
 # deterministic; Dependabot (docker ecosystem) bumps it.
-ARG ALPINE_VERSION=3.23
-FROM ${DOCKER_REGISTRY:+$DOCKER_REGISTRY/}golang:1.26.11-alpine${ALPINE_VERSION} as go-builder
+ARG ALPINE_VERSION=3.24
+FROM ${DOCKER_REGISTRY:+$DOCKER_REGISTRY/}golang:1.26.12-alpine${ALPINE_VERSION} as go-builder
 
 ARG PROJECT_NAME=zookeeper-operator
 ARG REPO_PATH=github.com/pravega/$PROJECT_NAME

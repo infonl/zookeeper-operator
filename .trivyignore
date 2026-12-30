@@ -8,7 +8,7 @@
 # Full rationale: SECURITY.md.
 
 # ---------------------------------------------------------------------------
-# Eclipse Jetty 9.4.58.v20250814 (bundled by the zookeeper:3.9.5-jre-17 base
+# Eclipse Jetty 9.4.58.v20250814 (bundled by the zookeeper:3.9.7-jre-17 base
 # image, used by ZooKeeper's AdminServer and Prometheus metrics provider).
 #
 # Not fixable:
@@ -82,7 +82,7 @@ KSV-0112   # CRITICAL Role wildcard resources on zookeeper.pravega.io (default_n
 # ---------------------------------------------------------------------------
 # docker/Dockerfile — no USER instruction.
 #
-# Not fixable: intentional, matches the upstream zookeeper:3.9.5-jre-17
+# Not fixable: intentional, matches the upstream zookeeper:3.9.7-jre-17
 # image's own convention. The image must start as root so its
 # /docker-entrypoint.sh can chown the mounted data/datalog/logs volumes
 # (which arrive as root-owned on a fresh PVC) before dropping privileges -

@@ -36,7 +36,7 @@ func NewDefaultCluster(namespace string) *api.ZookeeperCluster {
 			// set their own images.)
 			Image: api.ContainerImage{
 				Repository: "ghcr.io/infonl/zookeeper",
-				Tag:        "0.2.16-rc.2",
+				Tag:        "0.2.17-rc.2",
 			},
 		},
 	}

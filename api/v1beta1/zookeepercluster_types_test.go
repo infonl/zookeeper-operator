@@ -196,13 +196,51 @@ var _ = Describe("ZookeeperCluster Types", func() {
 				}))
 			})
 
-			It("should have the default admin-server port", func() {
-				Ω(ports).To(ContainElement(corev1.ContainerPort{
+			It("should not have an admin-server port by default", func() {
+				Ω(ports).NotTo(ContainElement(corev1.ContainerPort{
 					Name:          "admin-server",
 					ContainerPort: 8080,
 				}))
 			})
 
+		})
+
+		Context("AdminServer port opt-in", func() {
+			It("adds the admin-server port when enabled and keeps metrics", func() {
+				z.Spec.Conf.AdditionalConfig = map[string]string{"admin.enableServer": "true"}
+				z.WithDefaults()
+				Ω(z.Spec.Ports).To(ContainElement(corev1.ContainerPort{
+					Name:          "admin-server",
+					ContainerPort: 8080,
+				}))
+				Ω(z.Spec.Ports).To(ContainElement(corev1.ContainerPort{
+					Name:          "metrics",
+					ContainerPort: 7000,
+				}))
+			})
+
+			It("preserves a custom admin-server port while disabled for a later opt-in", func() {
+				z.Spec.Ports = []corev1.ContainerPort{{Name: "admin-server", ContainerPort: 8118}}
+				z.Spec.Conf.AdditionalConfig = map[string]string{"admin.enableServer": "false"}
+				z.WithDefaults()
+				Ω(z.Spec.Ports).To(ContainElement(corev1.ContainerPort{
+					Name:          "admin-server",
+					ContainerPort: 8118,
+				}))
+				Ω(z.ZookeeperPorts().AdminServer).To(BeEquivalentTo(8118))
+				Ω(z.Spec.Ports).To(ContainElement(corev1.ContainerPort{
+					Name:          "metrics",
+					ContainerPort: 7000,
+				}))
+			})
+
+			It("fails closed unless the opt-in is true after trimming whitespace", func() {
+				Ω(z.Spec.IsAdminServerEnabled()).To(BeFalse())
+				z.Spec.Conf.AdditionalConfig = map[string]string{"admin.enableServer": "TRUE"}
+				Ω(z.Spec.IsAdminServerEnabled()).To(BeFalse())
+				z.Spec.Conf.AdditionalConfig["admin.enableServer"] = " true "
+				Ω(z.Spec.IsAdminServerEnabled()).To(BeTrue())
+			})
 		})
 
 		Context("Pod Policy", func() {
@@ -294,8 +332,8 @@ var _ = Describe("ZookeeperCluster Types", func() {
 			Ω(p.Metrics).To(BeEquivalentTo(7000))
 		})
 
-		It("should have an admin-server port", func() {
-			Ω(p.AdminServer).To(BeEquivalentTo(8080))
+		It("should not have an admin-server port by default", func() {
+			Ω(p.AdminServer).To(BeZero())
 		})
 	})
 	Context("#ZookeeperPorts with values set", func() {
@@ -334,8 +372,8 @@ var _ = Describe("ZookeeperCluster Types", func() {
 			Ω(p.Metrics).To(BeEquivalentTo(7000))
 		})
 
-		It("should have an admin-server port", func() {
-			Ω(p.AdminServer).To(BeEquivalentTo(8080))
+		It("should not have an admin-server port by default", func() {
+			Ω(p.AdminServer).To(BeZero())
 		})
 	})
 
